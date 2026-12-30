@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Canlı HMI Değer Okuyucu</title>
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 10px; background: #1e1e24; color: #fff; max-width: 500px; margin: auto; }
+        h3 { text-align: center; margin: 5px 0 10px 0; color: #4db8ff; }
+        
+        /* Canlı Kamera ve Hizalama Çerçevesi */
+        .camera-box { position: relative; width: 100%; border-radius: 10px; overflow: hidden; border: 2px solid #444; background: #000; }
+        video { width: 100%; display: block; object-fit: cover; }
+        .guide-frame {
+            position: absolute;
+            top: 15%; left: 5%; width: 90%; height: 65%;
+            border: 3px dashed #00ff88;
+            box-sizing: border-box;
+            pointer-events: none;
+            display: flex;
+            align-items: flex-start;
+            justify-content: center;
+        }
+        .guide-text { background: rgba(0, 255, 136, 0.85); color: #000; font-size: 11px; font-weight: bold; padding: 2px 8px; border-radius: 0 0 5px 5px; }
+
+        .controls { display: flex; gap: 10px; margin: 10px 0; }
+        .btn { flex: 1; padding: 12px; border: none; border-radius: 6px; font-size: 15px; font-weight: bold; cursor: pointer; }
+        .btn-start { background: #28a745; color: white; }
+        .btn-lock { background: #ffc107; color: #000; }
+        
+        #status { text-align: center; font-size: 13px; color: #00ff88; margin-bottom: 10px; min-height: 18px; }
+
+        .card { background: #2b2b36; padding: 12px; border-radius: 8px; }
+        .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; border-bottom: 1px solid #3d3d4d; padding-bottom: 6px; }
+        .row:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+        .row label { font-weight: bold; color: #ddd; width: 40%; }
+        .row input { width: 55%; padding: 6px; font-size: 16px; font-weight: bold; border: 1px solid #555; border-radius: 4px; text-align: right; background: #1e1e24; color: #00ff88; }
+    </style>
+</head>
+<body>
+
+    <h3>Canlı Hammadde Okuyucu</h3>
+
+    <div class="camera-box">
+        <video id="video" autoplay playsinline></video>
+        <div class="guide-frame">
+            <span class="guide-text">HMI EKRANINI BU ÇERÇEVEYE HİZALAYIN</span>
+        </div>
+    </div>
+
+    <div class="controls">
+        <button class="btn btn-start" id="toggleBtn" onclick="toggleScan()">▶ Taramayı Başlat</button>
+        <button class="btn btn-lock" onclick="lockValues()">🔒 Değerleri Kilitle</button>
+    </div>
+
+    <div id="status">Kamerayı açmak için "Taramayı Başlat"a basın.</div>
+
+    <div class="card">
+        <div class="row">
+            <label>İZO (Set):</label>
+            <input type="text" id="val_izo" placeholder="0,00">
+        </div>
+        <div class="row">
+            <label>POL 1 (Set):</label>
+            <input type="text" id="val_pol1" placeholder="0,00">
+        </div>
+        <div class="row">
+            <label>PENTAN (Set):</label>
+            <input type="text" id="val_pentan" placeholder="0,000">
+        </div>
+        <div class="row">
+            <label>ADD 1 (Set):</label>
+            <input type="text" id="val_add1" placeholder="0,000">
+        </div>
+        <div class="row">
+            <label>CAT 1 (Set):</label>
+            <input type="text" id="val_cat1" placeholder="0,000">
+        </div>
+    </div>
+
+    <!-- Arka planda görüntü işleme için gizli canvas -->
+    <canvas id="canvas" style="display:none;"></canvas>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const statusDiv = document.getElementById('status');
+        const toggleBtn = document.getElementById('toggleBtn');
+
+        let worker = null;
+        let isScanning = false;
+        let stream = null;
+
+        // OCR Motorunu önceden hazırla
+        async function initOCR() {
+            statusDiv.innerText = "Okuma motoru hazırlanıyor...";
+            worker = await Tesseract.createWorker('eng');
+            await worker.setParameters({
+                tessedit_char_whitelist: '0123456789.,' // Sadece rakam, nokta ve virgül okumasını sağlar (hız ve doğruluk artırır)
+            });
+            statusDiv.innerText = "Hazır! Taramayı başlatabilirsiniz.";
+        }
+        initOCR();
+
+        async function toggleScan() {
+            if (!isScanning) {
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } }
+                    });
+                    video.srcObject = stream;
+                    isScanning = true;
+                    toggleBtn.innerText = "⏹ Durdur";
+                    toggleBtn.style.background = "#dc3545";
+                    statusDiv.innerText = "Ekran taranıyor... Telefonu sabit tutun.";
+                    scanLoop();
+                } catch (err) {
+                    statusDiv.innerText = "Kamera açılamadı: " + err.message;
+                }
+            } else {
+                stopScan();
+            }
+        }
+
+        function stopScan() {
+            isScanning = false;
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            toggleBtn.innerText = "▶ Taramayı Başlat";
+            toggleBtn.style.background = "#28a745";
+            statusDiv.innerText = "Tarama durduruldu.";
+        }
+
+        function lockValues() {
+            stopScan();
+            statusDiv.innerText = "Değerler kilitlendi! Manuel düzenleme yapabilirsiniz.";
+            statusDiv.style.color = "#ffc107";
+        }
+
+        async function scanLoop() {
+            if (!isScanning || !worker) return;
+
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                // Sadece yeşil çerçeve içindeki alanı kırp
+                const cropX = video.videoWidth * 0.05;
+                const cropY = video.videoHeight * 0.15;
+                const cropW = video.videoWidth * 0.90;
+                const cropH = video.videoHeight * 0.65;
+
+                canvas.width = cropW;
+                canvas.height = cropH;
+
+                // Görüntüyü gri tonlama ve yüksek kontrast yaparak LCD ekran okumasını kolaylaştır
+                ctx.filter = 'grayscale(100%) contrast(160%)';
+                ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+
+                try {
+                    const ret = await worker.recognize(canvas);
+                    extractSetValues(ret.data.text);
+                } catch (e) {
+                    console.error(e);
+                }
+            }
+
+            // İşlemciyi yormamak için her 1.2 saniyede bir tekrar oku
+            if (isScanning) {
+                setTimeout(scanLoop, 1200);
+            }
+        }
+
+        function extractSetValues(text) {
+            // Ondalıklı sayıları yakala (Örn: 7,60 | 4,75 | 0,405)
+            const matches = text.match(/\b\d+[.,]\d{2,3}\b/g);
+            if (!matches) return;
+
+            // HMI ekranında her kutuda önce küçük (set), sonra büyük (anlık) değer yer alır.
+            // İlk 5 kutunun küçük değerlerini sırayla eşleştirmeye çalışıyoruz:
+            if (matches.length >= 2) document.getElementById('val_izo').value = matches[0];
+            if (matches.length >= 4) document.getElementById('val_pol1').value = matches[2];
+            if (matches.length >= 6) document.getElementById('val_pentan').value = matches[4];
+            if (matches.length >= 8) document.getElementById('val_add1').value = matches[6];
+            if (matches.length >= 10) document.getElementById('val_cat1').value = matches[8];
+        }
+    </script>
+</body>
+</html>
